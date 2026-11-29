@@ -9,29 +9,17 @@ contributors: Ron Buckton, Kevin Gibbons
 <emu-intro id="sec-intro">
   <h1>Introduction</h1>
   <p>This proposal brings a subset of WHATWG DOM's <a href="https://dom.spec.whatwg.org/#aborting-ongoing-activities">AbortController and AbortSignal</a> into ECMAScript, so that ECMAScript (and other specifications) can use them without depending on the rest of the web platform (in particular `EventTarget` and `DOMException`).</p>
-  <p>For hosts which already provide AbortController and AbortSignal, this proposal preserves their existing API, with the iterator-closing change described below. It also adds `AbortSignal.prototype.addAbortCallback` (see <a href="https://github.com/whatwg/dom/pull/1425">whatwg/dom#1425</a>). Web-platform-specific behaviour is provided through host hooks:</p>
+  <p>The intention is to minimize changes required of existing implementations within that constraint. To that end it adds a new <a href="https://github.com/whatwg/dom/pull/1425">`AbortSignal.prototype.addAbortCallback`</a> method for registering callbacks to run, in lieu of the event machinery. Web-platform-specific behaviour is provided through host hooks:</p>
   <ul>
-    <li>HostCreateAbortError, which creates the default abort reason (on the web, a `DOMException` whose `name` is *"AbortError"*).</li>
+    <li>HostCreateAbortError, which creates the value used as the reason for a call to `.abort()` when none is passed (on the web, a `DOMException` whose `name` is *"AbortError"*).</li>
     <li>HostInitializeAbortController, which initializes host-defined state on every new AbortController.</li>
-    <li>HostInitializeAbortSignal, which initializes host-defined state on every new AbortSignal, including its event listener list on the web.</li>
-    <li>HostCreateAbortCallbackAlgorithm, which captures the callback context at registration and supplies the steps for synchronous invocation and exception reporting.</li>
+    <li>HostInitializeAbortSignal, which initializes host-defined state on every new AbortSignal, including its event listener machinery on the web.</li>
+    <li>HostCreateAbortCallbackAlgorithm, which captures the callback context at registration (essentially the realm, so that WebIDL can report exceptions to the correct global).</li>
     <li>HostAbortSignalAborted, which is called after a signal's abort algorithms have run (on the web, this fires the `abort` event).</li>
   </ul>
   <p>Hosts may also change the [[Prototype]] of %AbortSignal% and %AbortSignal.prototype% (on the web, to %EventTarget% and %EventTarget.prototype%) and add properties to them, such as `onabort` and `AbortSignal.timeout`. See <emu-xref href="#sec-abortsignal-host-integration"></emu-xref>.</p>
-  <p>`Atomics.waitAsync` now accepts an options object with optional `timeout` and `signal` properties, allowing an asynchronous wait to be aborted. In addition, `Atomics.wait` and `Atomics.waitAsync` now throw a *TypeError* for timeout values that previously underwent numeric coercion, such as *"100"*, and a *RangeError* for *NaN*.</p>
-  <p>See <a href="https://github.com/tc39/proposal-cancellation">the proposal repository</a> for background material and discussion.</p>
-
-  <emu-note type="editor">
-    <p>Open questions and known deviations from the DOM specification:</p>
-    <ul>
-      <li>`addAbortCallback` returns a disposable registration object whose `remove` and `[Symbol.dispose]` properties initially refer to the same method for unregistering the callback. In whatwg/dom#1425, `addAbortCallback` currently returns *undefined*.</li>
-      <li>When the signal is already aborted, `addAbortCallback` calls the callback and then throws the signal's abort reason. In whatwg/dom#1425, it calls the callback and returns normally.</li>
-      <li>The DOM specification iterates over a signal's abort algorithms and then empties the set. Here, the algorithms are removed one at a time as they run, so when an abort callback disposes the registration of a callback which has not yet run, that second callback does not run. The DOM specification does not clearly specify what happens in this case.</li>
-      <li>Unlike other built-ins in this specification, methods and accessors on these objects are enumerable to match the Web IDL conventions which existing implementations follow.</li>
-      <li>`AbortSignal.any` closes its argument's iterator when it encounters a non-AbortSignal element, following ECMAScript convention. Web IDL's sequence conversion does not close the iterator.</li>
-      <li>DOM can retain its <a href="https://dom.spec.whatwg.org/#abort-signal-garbage-collection">garbage collection rule for dependent signals</a> and its <a href="https://dom.spec.whatwg.org/#dom-abortsignal-timeout">requirement to retain a timeout signal while it has an `abort` event listener</a> when it adopts these operations. Both rules are consistent with this specification, but neither is needed for aborts to be delivered correctly: when a timeout expires, its signal must be aborted whenever that would be observable, including through abort callbacks or dependent signals.</li>
-    </ul>
-  </emu-note>
+  <p>This proposal would also change `Atomics.waitAsync` to accept an options object with optional `timeout` and `signal` properties, instead of just a timeout. Previously it coerced this parameter with `ToNumber`, even if it was an object or other non-Number value. `Atomics.wait` is also updated to stop coercing even though it cannot take a `signal`.</p>
+  <p>File issues and see updates <a href="https://github.com/tc39/proposal-cancellation">on GitHub</a>.</p>
 </emu-intro>
 
 <emu-clause id="sec-well-known-intrinsic-objects">
@@ -91,7 +79,7 @@ contributors: Ron Buckton, Kevin Gibbons
     <p><strong>If a signal can still be aborted, the implementation must preserve every observable effect of that abort.</strong> Even if user code has dropped its last reference to the signal, a later abort must still run its registered abort algorithms and, on the web, dispatch its `abort` event. For example:</p>
     <ul>
       <li>Once an AbortController is unreachable, nothing can abort its signal. So the signal's abort algorithms can be discarded, and so can the signal once no code can reach it.</li>
-      <li>Suppose `AbortSignal.any([longLived, perRequest])` is called once per request. Each resulting dependent signal which no code can reach and which has no abort algorithms or event listeners can be discarded, along with its entry in `longLived`.[[DependentSignals]], even while `longLived` is still in use. Otherwise a long-lived signal would accumulate every dependent signal ever created from it.</li>
+      <li>Suppose we have `let dependent = AbortSignal.any([longLived, other]);`, and later `dependent` becomes unreachable while having no abort algorithms or event listeners. It can then be discarded, along with its entry in `longLived`.[[DependentSignals]], even while `longLived` is still in use.</li>
       <li>If such a dependent signal has a callback registered with `addAbortCallback`, aborting one of its sources must still invoke that callback.</li>
       <li>An entry in a dependent signal's [[SourceSignals]] can be discarded once that source can no longer be aborted.</li>
     </ul>
@@ -229,7 +217,7 @@ contributors: Ron Buckton, Kevin Gibbons
       </h1>
       <dl class="header">
         <dt>description</dt>
-        <dd>It aborts _signal_ and any signals which depend on it. If _reason_ is *undefined*, the abort reason is created by HostCreateAbortError. This operation may be invoked by other specifications, but only with a signal which is not a dependent signal.</dd>
+        <dd>It aborts _signal_ and any signals which depend on it. If _reason_ is *undefined*, the abort reason is created by HostCreateAbortError. This operation may be invoked by other specifications, but only with a signal which is not a dependent signal; such a signal is aborted only through its sources.</dd>
       </dl>
       <emu-alg>
         1. Assert: _signal_.[[SourceSignals]] is ~not-dependent~.
@@ -246,9 +234,6 @@ contributors: Ron Buckton, Kevin Gibbons
           1. Perform RunAbortSteps(_dependentSignal_).
         1. Return ~unused~.
       </emu-alg>
-      <emu-note>
-        <p>A dependent signal is aborted only through its sources. Because CreateDependentAbortSignal links new signals to the sources of a dependent signal rather than to the dependent signal itself, aborting a dependent signal directly would not abort the signals created from it.</p>
-      </emu-note>
     </emu-clause>
 
     <emu-clause id="sec-runabortsteps" type="abstract operation">
@@ -265,14 +250,12 @@ contributors: Ron Buckton, Kevin Gibbons
           1. Let _entry_ be the first element of _signal_.[[AbortAlgorithms]].
           1. Let _algorithm_ be _entry_.[[Algorithm]].
           1. Perform RemoveAbortAlgorithm(_entry_).
-          1. Perform _algorithm_().
+          1. Perform <emu-meta effects="user-code">_algorithm_()</emu-meta>.
         1. Perform HostAbortSignalAborted(_signal_).
         1. Return ~unused~.
       </emu-alg>
       <emu-note>
-        <p>By the time a source signal's first abort algorithm runs, every previously unaborted signal that depends on it already has the same abort reason.</p>
-        <p>Callbacks registered with `addAbortCallback` and abort algorithms added by host code or other specifications share a single list, so they run interleaved in the order in which they were registered.</p>
-        <p>Each algorithm is removed before it is performed, so an algorithm removed by an earlier one (for example, by disposing an abort callback registration) is never performed. Disposing the same registration again has no effect.</p>
+        <p>Callbacks registered with `addAbortCallback` and abort algorithms added by host code or other specifications share a single list, so they run interleaved in the order in which they were registered. On the web, callbacks registered with `addEventListener("abort", ...)` run later.</p>
       </emu-note>
     </emu-clause>
 
@@ -287,7 +270,7 @@ contributors: Ron Buckton, Kevin Gibbons
       </h1>
       <dl class="header">
         <dt>description</dt>
-        <dd>It returns a new AbortSignal which is aborted when any element of _signals_ is aborted. _proto_ and _additionalInternalSlotsList_ are as in CreateAbortSignal; for example, the web platform uses them to create a `TaskSignal`. This operation may be invoked by other specifications.</dd>
+        <dd>It returns a new AbortSignal which is aborted when any element of _signals_ is aborted. If no element of _signals_ is already aborted, the result is a <dfn variants="dependent signals">dependent signal</dfn>, identifiable by having a [[SourceSignals]] that is a (possibly empty) List. _proto_ and _additionalInternalSlotsList_ are as in CreateAbortSignal; for example, the web platform uses them to create a `TaskSignal`. This operation may be invoked by other specifications.</dd>
       </dl>
       <emu-alg>
         1. If _proto_ is not present, set _proto_ to _realm_.[[Intrinsics]].[[%AbortSignal.prototype%]].
@@ -309,8 +292,7 @@ contributors: Ron Buckton, Kevin Gibbons
         1. Return _resultSignal_.
       </emu-alg>
       <emu-note>
-        <p>A dependent signal is linked directly to the non-dependent signals it ultimately depends on, never to another dependent signal, so the chain of signals traversed when aborting is never longer than one link.</p>
-        <p>For when an implementation can discard dependent signals and the links between signals, see the note in <emu-xref href="#sec-cancellation"></emu-xref>.</p>
+        <p>When one of the source signals is itself a dependent signal, its sources are used in place of that signal. As such a signal can never depend on another dependent signal.</p>
       </emu-note>
     </emu-clause>
   </emu-clause>
@@ -420,7 +402,7 @@ contributors: Ron Buckton, Kevin Gibbons
       </dl>
       <p>The default implementation of HostAbortSignalAborted is to return ~unused~.</p>
       <emu-note>
-        <p>On the web platform, this fires an event named `abort` at _signal_. Listeners for that event run after all abort algorithms (including callbacks registered with `addAbortCallback`), as they do today.</p>
+        <p>On the web platform, this fires an event named `abort` at _signal_, firing any callbacks added with `addEventListener("abort", ...)`.</p>
       </emu-note>
     </emu-clause>
   </emu-clause>
@@ -593,6 +575,9 @@ contributors: Ron Buckton, Kevin Gibbons
               1. Return ? IteratorClose(_iteratorRecord_, _error_).
             1. Append _next_ to _signalsList_.
         </emu-alg>
+        <emu-note type="editor">
+          <p>The implementation of `AbortSignal.any` calls IteratorClose when encountering an invalid value, which WebIDL does not <a href="https://github.com/whatwg/webidl/issues/895">but should</a>.</p>
+        </emu-note>
       </emu-clause>
 
       <emu-clause id="sec-abortsignal.prototype">
@@ -614,7 +599,7 @@ contributors: Ron Buckton, Kevin Gibbons
 
       <emu-clause id="sec-abortsignal.prototype.addabortcallback" type="built-in function">
         <h1>AbortSignal.prototype.addAbortCallback ( _callback_ )</h1>
-        <p>This method registers _callback_ to be called when the signal is aborted, and returns an abort callback registration object which can be used to unregister the callback. If the signal is already aborted, it instead calls _callback_ immediately and then throws the signal's abort reason. It performs the following steps when called:</p>
+        <p>This method registers _callback_ to be called when the signal is aborted. It normally returns an abort callback registration object which can be used to unregister the callback. If the signal is already aborted, it instead calls _callback_ immediately and then throws the signal's abort reason. It performs the following steps when called:</p>
         <emu-alg>
           1. Let _signal_ be the *this* value.
           1. Perform ? RequireInternalSlot(_signal_, [[AbortReason]]).
@@ -622,17 +607,12 @@ contributors: Ron Buckton, Kevin Gibbons
           1. Let _algorithm_ be HostCreateAbortCallbackAlgorithm(_callback_).
           1. Let _entry_ be AddAbortAlgorithm(_signal_, _algorithm_).
           1. If _entry_ is ~already-aborted~, then
-            1. Perform _algorithm_().
+            1. Perform <emu-meta effects="user-code">_algorithm_()</emu-meta>.
             1. Throw _signal_.[[AbortReason]].
           1. Let _registration_ be OrdinaryObjectCreate(%AbortCallbackRegistrationPrototype%, « [[AbortRegistration]] »).
           1. Set _registration_.[[AbortRegistration]] to _entry_.
           1. Return _registration_.
         </emu-alg>
-        <emu-note>
-          <p>The callback is called with *undefined* as its *this* value and with no arguments. Code which needs the abort reason can read it from the signal.</p>
-          <p>When the signal is already aborted, the callback is called before the abort reason is thrown, so that cleanup the callback performs (such as releasing a resource acquired just before registering it) still happens. An exception thrown by the callback is handled as described in <emu-xref href="#sec-hostcreateabortcallbackalgorithm"></emu-xref>, so in this case the method throws the signal's abort reason even if the callback throws.</p>
-          <p>Unlike with `addEventListener`, registering the same function multiple times causes it to be called multiple times. The signal retains the callback until it runs or is unregistered, but does not retain the public registration object, so that object can be collected while the callback is still pending.</p>
-        </emu-note>
       </emu-clause>
 
       <emu-clause id="sec-get-abortsignal.prototype.aborted" type="built-in function">
@@ -703,7 +683,7 @@ contributors: Ron Buckton, Kevin Gibbons
           <tr>
             <td>[[SourceSignals]]</td>
             <td>a List of AbortSignals or ~not-dependent~</td>
-            <td>~not-dependent~ if this signal is not a dependent signal. Otherwise, the non-dependent signals which this signal depends on. A <dfn>dependent signal</dfn> is one created by CreateDependentAbortSignal from signals none of which were already aborted. A dependent signal created from an empty List of signals has an empty [[SourceSignals]] List, and is never aborted.</td>
+            <td>~not-dependent~ if this signal is not a dependent signal. Otherwise, the signals which this signal depends on, necessarily only non-dependent signals. A dependent signal created from an empty List of signals has an empty [[SourceSignals]] List, and can never be aborted.</td>
           </tr>
           <tr>
             <td>[[DependentSignals]]</td>
@@ -741,15 +721,6 @@ contributors: Ron Buckton, Kevin Gibbons
       <emu-clause id="sec-%abortcallbackregistrationprototype%-%symbol.dispose%">
         <h1>%AbortCallbackRegistrationPrototype% [ %Symbol.dispose% ] ( )</h1>
         <p>The initial value of the `%Symbol.dispose%` property is %AbortCallbackRegistrationPrototype.remove%, defined in <emu-xref href="#sec-%abortcallbackregistrationprototype%.remove"></emu-xref>.</p>
-        <emu-note>
-          <p>This allows `using` declarations to scope a callback registration to a block. If `signal` is already aborted, `addAbortCallback` closes the connection and throws the abort reason, so the request is never sent:</p>
-          <pre><code class="javascript">
-            async function doWork(signal, connection, request) {
-              using _ = signal.addAbortCallback(() => connection.close());
-              await connection.send(request);
-            } // the callback is unregistered here
-          </code></pre>
-        </emu-note>
       </emu-clause>
 
       <emu-clause id="sec-%abortcallbackregistrationprototype%-%symbol.tostringtag%">
