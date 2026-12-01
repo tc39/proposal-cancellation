@@ -75,12 +75,12 @@ contributors: Ron Buckton, Kevin Gibbons
   <p>An AbortController and its associated AbortSignal are used to request that one or more ongoing operations be cancelled. The code which starts an operation passes the AbortSignal to it. The AbortController can later be used to <em>abort</em> the signal, and code observing the signal can then stop its work.</p>
 
   <emu-note>
-    <p>As with any other object, an implementation may reclaim the memory used by an AbortSignal, its abort algorithms, or its links to other signals whenever doing so has no observable effect.</p>
-    <p><strong>If a signal can still be aborted, the implementation must preserve every observable effect of that abort.</strong> Even if user code has dropped its last reference to the signal, a later abort must still run its registered abort algorithms and, on the web, dispatch its `abort` event. For example:</p>
+    <p>As with any other object, the memory used by an AbortSignal, its abort algorithms, or its links to other signals can be reclaimed whenever doing so has no observable effect.</p>
+    <p>However, <strong>if a signal can be aborted, every observable effect of that abort occurs even if the signal itself is not reachable by user code.</strong> Aborting such a signal still runs its registered abort algorithms and, on the web, dispatches its `abort` event (which may invoke listeners that can observe the signal). For example:</p>
     <ul>
       <li>Once an AbortController is unreachable, nothing can abort its signal. So the signal's abort algorithms can be discarded, and so can the signal once no code can reach it.</li>
       <li>Suppose we have `let dependent = AbortSignal.any([longLived, other]);`, and later `dependent` becomes unreachable while having no abort algorithms or event listeners. It can then be discarded, along with its entry in `longLived`.[[DependentSignals]], even while `longLived` is still in use.</li>
-      <li>If such a dependent signal has a callback registered with `addAbortCallback`, aborting one of its sources must still invoke that callback.</li>
+      <li>If such a dependent signal has a callback registered with `addAbortCallback`, aborting one of its sources still invokes that callback.</li>
       <li>An entry in a dependent signal's [[SourceSignals]] can be discarded once that source can no longer be aborted.</li>
     </ul>
     <p>The <a href="https://dom.spec.whatwg.org/#abort-signal-garbage-collection">DOM garbage collection rule</a> for dependent signals is one way to implement this.</p>
