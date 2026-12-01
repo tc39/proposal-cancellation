@@ -224,11 +224,14 @@ contributors: Ron Buckton, Kevin Gibbons
         1. If IsAborted(_signal_) is *true*, return ~unused~.
         1. If _reason_ is *undefined*, set _reason_ to HostCreateAbortError().
         1. Set _signal_.[[AbortReason]] to _reason_.
-        1. Let _dependentSignalsToAbort_ be a new empty List.
-        1. For each element _dependentSignal_ of _signal_.[[DependentSignals]], do
-          1. If IsAborted(_dependentSignal_) is *false*, then
-            1. Set _dependentSignal_.[[AbortReason]] to _reason_.
-            1. Append _dependentSignal_ to _dependentSignalsToAbort_.
+        1. Let _dependentSignalsToAbort_ be _signal_.[[DependentSignals]].
+        1. Set _signal_.[[DependentSignals]] to a new empty List.
+        1. For each element _dependentSignal_ of _dependentSignalsToAbort_, do
+          1. Assert: IsAborted(_dependentSignal_) is *false*.
+          1. Set _dependentSignal_.[[AbortReason]] to _reason_.
+          1. For each element _sourceSignal_ of _dependentSignal_.[[SourceSignals]], do
+            1. If _sourceSignal_.[[DependentSignals]] contains _dependentSignal_, remove _dependentSignal_ from _sourceSignal_.[[DependentSignals]].
+          1. Set _dependentSignal_.[[SourceSignals]] to a new empty List.
         1. Perform RunAbortSteps(_signal_).
         1. For each element _dependentSignal_ of _dependentSignalsToAbort_, do
           1. Perform RunAbortSteps(_dependentSignal_).
